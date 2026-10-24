@@ -1,17 +1,17 @@
 {
   "format": 1,
   "restore": {
-    "C:\\Users\\den66\\OneDrive\\Desktop\\Важное\\ShutdownGuard\\ShutdownGuard.csproj": {}
+    "C:\\githubprojects\\ShutdownGuard\\ShutdownGuard\\ShutdownGuard\\ShutdownGuard.csproj": {}
   },
   "projects": {
-    "C:\\Users\\den66\\OneDrive\\Desktop\\Важное\\ShutdownGuard\\ShutdownGuard.csproj": {
+    "C:\\githubprojects\\ShutdownGuard\\ShutdownGuard\\ShutdownGuard\\ShutdownGuard.csproj": {
       "version": "1.0.0",
       "restore": {
-        "projectUniqueName": "C:\\Users\\den66\\OneDrive\\Desktop\\Важное\\ShutdownGuard\\ShutdownGuard.csproj",
+        "projectUniqueName": "C:\\githubprojects\\ShutdownGuard\\ShutdownGuard\\ShutdownGuard\\ShutdownGuard.csproj",
         "projectName": "ShutdownGuard",
-        "projectPath": "C:\\Users\\den66\\OneDrive\\Desktop\\Важное\\ShutdownGuard\\ShutdownGuard.csproj",
+        "projectPath": "C:\\githubprojects\\ShutdownGuard\\ShutdownGuard\\ShutdownGuard\\ShutdownGuard.csproj",
         "packagesPath": "C:\\Users\\den66\\.nuget\\packages\\",
-        "outputPath": "C:\\Users\\den66\\OneDrive\\Desktop\\Важное\\ShutdownGuard\\obj\\",
+        "outputPath": "C:\\githubprojects\\ShutdownGuard\\ShutdownGuard\\ShutdownGuard\\obj\\",
         "projectStyle": "PackageReference",
         "configFilePaths": [
           "C:\\Users\\den66\\AppData\\Roaming\\NuGet\\NuGet.Config"

@@ -1,6 +1,7 @@
 #include <windows.h>
 #include <comdef.h>
 #include <taskschd.h>
+#include <shlobj.h>
 #include <stdio.h>
 #include <string.h>
 #include <vector>
@@ -9,12 +10,13 @@
 
 #pragma comment(lib, "taskschd.lib")
 #pragma comment(lib, "comsupp.lib")
+#pragma comment(lib, "shell32.lib")
+#pragma comment(lib, "ole32.lib")
 
 #ifndef NT_SUCCESS
 #define NT_SUCCESS(Status) (((NTSTATUS)(Status)) >= 0)
 #endif
 
-// Define UNICODE_STRING for NtQueryInformationProcess usage
 typedef struct _UNICODE_STRING {
     USHORT Length;
     USHORT MaximumLength;
@@ -56,7 +58,60 @@ void ShutdownPlugin()
     }
 }
 
-// Get command line of a process by PID using NtQueryInformationProcess
+// ---- %LOCALAPPDATA%\ShutdownGuard\backups ----
+static std::wstring GetBackupDir()
+{
+    wchar_t path[MAX_PATH] = {0};
+    if (FAILED(SHGetFolderPathW(NULL, CSIDL_LOCAL_APPDATA, NULL, SHGFP_TYPE_CURRENT, path)))
+        return L"";
+
+    std::wstring dir = std::wstring(path) + L"\\ShutdownGuard";
+    CreateDirectoryW(dir.c_str(), NULL);
+    dir += L"\\backups";
+    CreateDirectoryW(dir.c_str(), NULL);
+    return dir;
+}
+
+// Сохраняем XML-определение задачи ПЕРЕД отключением
+static bool BackupTaskToFile(IRegisteredTask* pTask, const std::wstring& fullPath)
+{
+    BSTR xml = NULL;
+    HRESULT hr = pTask->get_Xml(&xml);
+    if (FAILED(hr) || !xml) return false;
+
+    std::wstring backupDir = GetBackupDir();
+    if (backupDir.empty()) { SysFreeString(xml); return false; }
+
+    std::wstring filename = fullPath;
+    for (auto& c : filename) {
+        if (c == L'\\' || c == L'/' || c == L':' || c == L'*' || c == L'?' ||
+            c == L'"' || c == L'<' || c == L'>' || c == L'|')
+            c = L'_';
+    }
+
+    SYSTEMTIME st;
+    GetLocalTime(&st);
+    wchar_t ts[32];
+    swprintf_s(ts, L"%04d%02d%02d_%02d%02d%02d",
+               st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond);
+
+    std::wstring filePath = backupDir + L"\\" + ts + L"_" + filename + L".xml";
+
+    HANDLE hFile = CreateFileW(filePath.c_str(), GENERIC_WRITE, 0, NULL,
+                               CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (hFile == INVALID_HANDLE_VALUE) { SysFreeString(xml); return false; }
+
+    // BSTR содержит XML с encoding="UTF-16" — пишем как UTF-16LE с BOM
+    DWORD written = 0;
+    unsigned short bom = 0xFEFF;
+    WriteFile(hFile, &bom, 2, &written, NULL);
+    DWORD xmlBytes = (DWORD)(wcslen(xml) * sizeof(wchar_t));
+    WriteFile(hFile, xml, xmlBytes, &written, NULL);
+    CloseHandle(hFile);
+    SysFreeString(xml);
+    return true;
+}
+
 static std::wstring GetProcessCommandLine(DWORD pid)
 {
     std::wstring result;
@@ -65,7 +120,7 @@ static std::wstring GetProcessCommandLine(DWORD pid)
     HMODULE hNtdll = GetModuleHandleW(L"ntdll.dll");
     if (!hNtdll) return result;
 
-    pNtQueryInformationProcess NtQueryInformationProcess = 
+    pNtQueryInformationProcess NtQueryInformationProcess =
         (pNtQueryInformationProcess)GetProcAddress(hNtdll, "NtQueryInformationProcess");
     if (!NtQueryInformationProcess) return result;
 
@@ -116,7 +171,6 @@ static std::wstring GetProcessCommandLine(DWORD pid)
     return result;
 }
 
-// Parse /t or /time argument from shutdown.exe command line
 static int ParseShutdownTimer(const std::wstring& cmdLine)
 {
     std::wstring lower = cmdLine;
@@ -137,6 +191,38 @@ static int ParseShutdownTimer(const std::wstring& cmdLine)
     return 30;
 }
 
+// Проверяем, что это реально shutdown/reboot, а не /a, /l, /h
+static bool IsShutdownOrRebootCommand(const std::wstring& cmdLine)
+{
+    std::wstring lower = cmdLine;
+    for (size_t i = 0; i < lower.length(); i++) lower[i] = towlower(lower[i]);
+
+    bool hasS = false, hasR = false, hasA = false, hasH = false, hasL = false;
+
+    for (size_t i = 0; i < lower.length(); i++) {
+        if (lower[i] != L'/' && lower[i] != L'-') continue;
+        if (i + 1 >= lower.length()) continue;
+        wchar_t c = lower[i + 1];
+        // Проверяем границу (пробел/конец/двоеточие)
+        bool nextOk = (i + 2 >= lower.length()) ||
+                      iswspace(lower[i + 2]) ||
+                      lower[i + 2] == L':' ||
+                      lower[i + 2] == L't';
+
+        if (!nextOk) continue;
+
+        if (c == L's') hasS = true;
+        else if (c == L'r') hasR = true;
+        else if (c == L'a') hasA = true;
+        else if (c == L'h') hasH = true;
+        else if (c == L'l') hasL = true;
+    }
+
+    // /a, /l, /h — не считаем
+    if (hasA || hasL || hasH) return false;
+    return hasS || hasR;
+}
+
 BOOL IsShutdownTimerActive()
 {
     HANDLE hSnapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
@@ -149,8 +235,11 @@ BOOL IsShutdownTimerActive()
     if (Process32FirstW(hSnapshot, &pe)) {
         do {
             if (_wcsicmp(pe.szExeFile, L"shutdown.exe") == 0) {
-                found = TRUE;
-                break;
+                std::wstring cmdLine = GetProcessCommandLine(pe.th32ProcessID);
+                if (IsShutdownOrRebootCommand(cmdLine)) {
+                    found = TRUE;
+                    break;
+                }
             }
         } while (Process32NextW(hSnapshot, &pe));
     }
@@ -171,7 +260,7 @@ int GetShutdownTimerSeconds()
         do {
             if (_wcsicmp(pe.szExeFile, L"shutdown.exe") == 0) {
                 std::wstring cmdLine = GetProcessCommandLine(pe.th32ProcessID);
-                if (!cmdLine.empty()) {
+                if (!cmdLine.empty() && IsShutdownOrRebootCommand(cmdLine)) {
                     int seconds = ParseShutdownTimer(cmdLine);
                     if (seconds > bestSeconds) bestSeconds = seconds;
                 }
@@ -180,28 +269,28 @@ int GetShutdownTimerSeconds()
     }
     CloseHandle(hSnapshot);
 
-    if (bestSeconds < 0) {
-        typedef NTSTATUS (WINAPI *pNtQuerySystemInformation)(ULONG, PVOID, ULONG, PULONG);
-        HMODULE hNtdll = GetModuleHandleW(L"ntdll.dll");
-        if (hNtdll) {
-            pNtQuerySystemInformation NtQuerySystemInformation = 
-                (pNtQuerySystemInformation)GetProcAddress(hNtdll, "NtQuerySystemInformation");
-            if (NtQuerySystemInformation) {
-                struct {
-                    ULONG ShutdownInProgress;
-                    ULONG ShutdownTime;
-                } shutdownInfo = {0};
+    // Более точное значение — через NtQuerySystemInformation(0x25)
+    typedef NTSTATUS (WINAPI *pNtQuerySystemInformation)(ULONG, PVOID, ULONG, PULONG);
+    HMODULE hNtdll = GetModuleHandleW(L"ntdll.dll");
+    if (hNtdll) {
+        pNtQuerySystemInformation NtQuerySystemInformation =
+            (pNtQuerySystemInformation)GetProcAddress(hNtdll, "NtQuerySystemInformation");
+        if (NtQuerySystemInformation) {
+            struct {
+                ULONG ShutdownInProgress;
+                ULONG ShutdownTime;
+            } shutdownInfo = {0};
 
-                ULONG returnLength = 0;
-                NTSTATUS status = NtQuerySystemInformation(0x25, &shutdownInfo, sizeof(shutdownInfo), &returnLength);
+            ULONG returnLength = 0;
+            NTSTATUS status = NtQuerySystemInformation(0x25, &shutdownInfo, sizeof(shutdownInfo), &returnLength);
 
-                if (NT_SUCCESS(status) && shutdownInfo.ShutdownInProgress) {
-                    DWORD now = GetTickCount();
-                    if (shutdownInfo.ShutdownTime > now) {
-                        bestSeconds = (int)((shutdownInfo.ShutdownTime - now) / 1000);
-                    } else {
-                        bestSeconds = 0;
-                    }
+            if (NT_SUCCESS(status) && shutdownInfo.ShutdownInProgress) {
+                DWORD now = GetTickCount();
+                if (shutdownInfo.ShutdownTime > now) {
+                    // Возвращаем как есть — точное оставшееся время
+                    return (int)((shutdownInfo.ShutdownTime - now) / 1000);
+                } else {
+                    return 0;
                 }
             }
         }
@@ -210,16 +299,17 @@ int GetShutdownTimerSeconds()
     return bestSeconds;
 }
 
+// ИСПРАВЛЕНО: \n и \r должны быть \\n и \\r
 std::string JsonEscape(const char* str)
 {
     std::string result;
     for (const char* p = str; *p; p++) {
         switch (*p) {
-            case '"': result += "\\\""; break;
+            case '"':  result += "\\\""; break;
             case '\\': result += "\\\\"; break;
             case '\b': result += "\\b"; break;
             case '\f': result += "\\f"; break;
-            case '\n': result += "\n"; break;
+            case '\n': result += "\\n"; break;
             case '\r': result += "\\r"; break;
             case '\t': result += "\\t"; break;
             default:
@@ -253,6 +343,80 @@ void ToLowerW(std::wstring& s)
     for (size_t i = 0; i < s.length(); i++) {
         s[i] = towlower(s[i]);
     }
+}
+
+static bool IsSystemFolder(const std::wstring& path)
+{
+    std::wstring lower = path;
+    ToLowerW(lower);
+    return lower.find(L"\\microsoft\\windows\\") != std::wstring::npos;
+}
+
+static bool NameLooksLikeShutdown(const std::wstring& name)
+{
+    std::wstring lower = name;
+    ToLowerW(lower);
+    return lower.find(L"shutdown") != std::wstring::npos ||
+           lower.find(L"выключ") != std::wstring::npos ||
+           lower.find(L"отключ") != std::wstring::npos ||
+           lower.find(L"poweroff") != std::wstring::npos ||
+           lower.find(L"reboot") != std::wstring::npos ||
+           lower.find(L"restart") != std::wstring::npos ||
+           lower.find(L"перезагруз") != std::wstring::npos;
+}
+
+static bool ActionLooksLikeShutdown(IRegisteredTask* pTask)
+{
+    ITaskDefinition* pDef = NULL;
+    HRESULT hr = pTask->get_Definition(&pDef);
+    if (FAILED(hr) || !pDef) return false;
+
+    bool result = false;
+    IActionCollection* pActions = NULL;
+    hr = pDef->get_Actions(&pActions);
+    if (SUCCEEDED(hr) && pActions) {
+        LONG actionCount = 0;
+        pActions->get_Count(&actionCount);
+        for (LONG a = 1; a <= actionCount && !result; a++) {
+            IAction* pAction = NULL;
+            hr = pActions->get_Item(a, &pAction);
+            if (SUCCEEDED(hr) && pAction) {
+                TASK_ACTION_TYPE actionType;
+                hr = pAction->get_Type(&actionType);
+                if (SUCCEEDED(hr) && actionType == TASK_ACTION_EXEC) {
+                    IExecAction* pExec = NULL;
+                    hr = pAction->QueryInterface(IID_IExecAction, (void**)&pExec);
+                    if (SUCCEEDED(hr) && pExec) {
+                        BSTR pathBstr = NULL;
+                        pExec->get_Path(&pathBstr);
+                        BSTR argsBstr = NULL;
+                        pExec->get_Arguments(&argsBstr);
+
+                        std::wstring full(pathBstr ? pathBstr : L"");
+                        full += L" ";
+                        full += argsBstr ? argsBstr : L"";
+                        std::wstring lf = full;
+                        ToLowerW(lf);
+
+                        if (lf.find(L"shutdown") != std::wstring::npos ||
+                            lf.find(L"poweroff") != std::wstring::npos ||
+                            lf.find(L"выключ") != std::wstring::npos ||
+                            lf.find(L"initiate") != std::wstring::npos) {
+                            result = true;
+                        }
+
+                        SysFreeString(pathBstr);
+                        SysFreeString(argsBstr);
+                        pExec->Release();
+                    }
+                }
+                pAction->Release();
+            }
+        }
+        pActions->Release();
+    }
+    pDef->Release();
+    return result;
 }
 
 int CheckTaskScheduler(std::vector<ShutdownTaskInfo>& tasks)
@@ -303,77 +467,15 @@ int CheckTaskScheduler(std::vector<ShutdownTaskInfo>& tasks)
             std::wstring name(taskName ? taskName : L"");
             std::wstring path(taskPath ? taskPath : L"");
 
+            // ИСПРАВЛЕНО: сначала проверяем, что задача НЕ в системной папке.
+            // Раньше проверка Microsoft\Windows\ применялась только до action-check,
+            // и action-check мог снова включить такие задачи.
             bool isShutdownTask = false;
-            std::wstring lowerName = name;
-            std::wstring lowerPath = path;
-            ToLowerW(lowerName);
-            ToLowerW(lowerPath);
-
-            if (lowerName.find(L"shutdown") != std::wstring::npos ||
-                lowerName.find(L"выключ") != std::wstring::npos ||
-                lowerName.find(L"отключ") != std::wstring::npos ||
-                lowerName.find(L"poweroff") != std::wstring::npos ||
-                lowerName.find(L"reboot") != std::wstring::npos ||
-                lowerName.find(L"restart") != std::wstring::npos ||
-                lowerName.find(L"перезагруз") != std::wstring::npos ||
-                lowerPath.find(L"shutdown") != std::wstring::npos ||
-                lowerPath.find(L"выключ") != std::wstring::npos) {
-                isShutdownTask = true;
-            }
-
-            // Skip system maintenance tasks in Microsoft\Windows folders
-            // These are not user-scheduled shutdowns
-            if (isShutdownTask && lowerPath.find(L"\\microsoft\\windows\\") != std::wstring::npos) {
-                isShutdownTask = false;
-            }
-
-            if (!isShutdownTask) {
-                ITaskDefinition* pDef = NULL;
-                hr = pTask->get_Definition(&pDef);
-                if (SUCCEEDED(hr) && pDef) {
-                    IActionCollection* pActions = NULL;
-                    hr = pDef->get_Actions(&pActions);
-                    if (SUCCEEDED(hr) && pActions) {
-                        LONG actionCount = 0;
-                        pActions->get_Count(&actionCount);
-                        for (LONG a = 1; a <= actionCount; a++) {
-                            IAction* pAction = NULL;
-                            hr = pActions->get_Item(a, &pAction);
-                            if (SUCCEEDED(hr) && pAction) {
-                                TASK_ACTION_TYPE actionType;
-                                hr = pAction->get_Type(&actionType);
-                                if (SUCCEEDED(hr) && actionType == TASK_ACTION_EXEC) {
-                                    IExecAction* pExec = NULL;
-                                    hr = pAction->QueryInterface(IID_IExecAction, (void**)&pExec);
-                                    if (SUCCEEDED(hr) && pExec) {
-                                        BSTR pathBstr = NULL;
-                                        pExec->get_Path(&pathBstr);
-                                        BSTR argsBstr = NULL;
-                                        pExec->get_Arguments(&argsBstr);
-
-                                        std::wstring execPath(pathBstr ? pathBstr : L"");
-                                        std::wstring execArgs(argsBstr ? argsBstr : L"");
-                                        std::wstring lowerExec = execPath + L" " + execArgs;
-                                        ToLowerW(lowerExec);
-
-                                        if (lowerExec.find(L"shutdown") != std::wstring::npos ||
-                                            lowerExec.find(L"poweroff") != std::wstring::npos ||
-                                            lowerExec.find(L"выключ") != std::wstring::npos ||
-                                            lowerExec.find(L"initiate") != std::wstring::npos) {
-                                            isShutdownTask = true;
-                                        }
-
-                                        SysFreeString(pathBstr);
-                                        SysFreeString(argsBstr);
-                                        pExec->Release();
-                                    }
-                                }
-                                pAction->Release();
-                            }
-                        }
-                        pActions->Release();
-                    }
-                    pDef->Release();
+            if (!IsSystemFolder(path)) {
+                if (NameLooksLikeShutdown(name) || NameLooksLikeShutdown(path)) {
+                    isShutdownTask = true;
+                } else if (ActionLooksLikeShutdown(pTask)) {
+                    isShutdownTask = true;
                 }
             }
 
@@ -454,6 +556,8 @@ int CheckShutdownProcesses(std::vector<ShutdownTaskInfo>& tasks)
         do {
             if (_wcsicmp(pe.szExeFile, L"shutdown.exe") == 0) {
                 std::wstring cmdLine = GetProcessCommandLine(pe.th32ProcessID);
+                if (cmdLine.empty() || !IsShutdownOrRebootCommand(cmdLine)) continue;
+
                 int seconds = ParseShutdownTimer(cmdLine);
 
                 ShutdownTaskInfo info = {};
@@ -596,6 +700,7 @@ int CancelAllShutdowns(char* outLog, int logSize)
     std::string log;
     int cancelledCount = 0;
 
+    // 1) shutdown /a
     {
         STARTUPINFOW si = { sizeof(si) };
         si.dwFlags = STARTF_USESHOWWINDOW;
@@ -622,11 +727,13 @@ int CancelAllShutdowns(char* outLog, int logSize)
         }
     }
 
+    // 2) AbortSystemShutdown (локально и по имени)
     {
         HMODULE hAdvapi = LoadLibraryW(L"advapi32.dll");
         if (hAdvapi) {
             typedef BOOL (WINAPI *pAbortSystemShutdown)(LPWSTR);
-            pAbortSystemShutdown AbortSystemShutdown = (pAbortSystemShutdown)GetProcAddress(hAdvapi, "AbortSystemShutdownW");
+            pAbortSystemShutdown AbortSystemShutdown =
+                (pAbortSystemShutdown)GetProcAddress(hAdvapi, "AbortSystemShutdownW");
             if (AbortSystemShutdown) {
                 if (AbortSystemShutdown(NULL)) {
                     log += "[OK] AbortSystemShutdown(NULL): Активный таймер отменен\n";
@@ -645,16 +752,14 @@ int CancelAllShutdowns(char* outLog, int logSize)
                 wchar_t localName[MAX_COMPUTERNAME_LENGTH + 1] = {0};
                 DWORD nameSize = MAX_COMPUTERNAME_LENGTH + 1;
                 if (GetComputerNameW(localName, &nameSize)) {
-                    if (AbortSystemShutdown(localName)) {
-                        log += "[OK] AbortSystemShutdown(local): Активный таймер отменен\n";
-                        cancelledCount++;
-                    }
+                    AbortSystemShutdown(localName);
                 }
             }
             FreeLibrary(hAdvapi);
         }
     }
 
+    // 3) Завершаем висящие shutdown.exe (но только /s или /r)
     {
         HANDLE hSnapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
         if (hSnapshot != INVALID_HANDLE_VALUE) {
@@ -664,11 +769,12 @@ int CancelAllShutdowns(char* outLog, int logSize)
             if (Process32FirstW(hSnapshot, &pe)) {
                 do {
                     if (_wcsicmp(pe.szExeFile, L"shutdown.exe") == 0) {
+                        std::wstring cmdLine = GetProcessCommandLine(pe.th32ProcessID);
+                        if (!IsShutdownOrRebootCommand(cmdLine)) continue;
+
                         HANDLE hProcess = OpenProcess(PROCESS_TERMINATE, FALSE, pe.th32ProcessID);
                         if (hProcess) {
-                            if (TerminateProcess(hProcess, 0)) {
-                                killed++;
-                            }
+                            if (TerminateProcess(hProcess, 0)) killed++;
                             CloseHandle(hProcess);
                         }
                     }
@@ -682,6 +788,7 @@ int CancelAllShutdowns(char* outLog, int logSize)
         }
     }
 
+    // 4) Задачи планировщика — ОТКЛЮЧАЕМ (не удаляем) + бэкап XML
     HRESULT hr = S_OK;
     ITaskService* pService = NULL;
     hr = CoCreateInstance(CLSID_TaskScheduler, NULL, CLSCTX_INPROC_SERVER, IID_ITaskService, (void**)&pService);
@@ -691,7 +798,6 @@ int CancelAllShutdowns(char* outLog, int logSize)
             ITaskFolder* pRootFolder = NULL;
             hr = pService->GetFolder(_bstr_t(L"\\"), &pRootFolder);
             if (SUCCEEDED(hr)) {
-                std::vector<std::pair<std::wstring, ITaskFolder*>> toDelete;
                 std::vector<ITaskFolder*> folders;
                 folders.push_back(pRootFolder);
 
@@ -719,75 +825,43 @@ int CancelAllShutdowns(char* outLog, int logSize)
                             std::wstring name(taskName ? taskName : L"");
                             SysFreeString(taskName);
 
+                            // Та же логика: сначала системные папки исключаем
                             bool isShutdown = false;
-                            std::wstring lower = name;
-                            ToLowerW(lower);
-                            if (lower.find(L"shutdown") != std::wstring::npos ||
-                                lower.find(L"выключ") != std::wstring::npos ||
-                                lower.find(L"отключ") != std::wstring::npos ||
-                                lower.find(L"poweroff") != std::wstring::npos ||
-                                lower.find(L"reboot") != std::wstring::npos ||
-                                lower.find(L"restart") != std::wstring::npos ||
-                                lower.find(L"перезагруз") != std::wstring::npos) {
-                                isShutdown = true;
-                            }
-
-                            std::wstring lowerFolder = folderPath;
-                            ToLowerW(lowerFolder);
-                            if (isShutdown && lowerFolder.find(L"\\microsoft\\windows\\") != std::wstring::npos) {
-                                isShutdown = false;
-                            }
-
-                            if (!isShutdown) {
-                                ITaskDefinition* pDef = NULL;
-                                hr = pTask->get_Definition(&pDef);
-                                if (SUCCEEDED(hr) && pDef) {
-                                    IActionCollection* pActions = NULL;
-                                    hr = pDef->get_Actions(&pActions);
-                                    if (SUCCEEDED(hr) && pActions) {
-                                        LONG ac = 0;
-                                        pActions->get_Count(&ac);
-                                        for (LONG a = 1; a <= ac; a++) {
-                                            IAction* pAct = NULL;
-                                            hr = pActions->get_Item(a, &pAct);
-                                            if (SUCCEEDED(hr) && pAct) {
-                                                TASK_ACTION_TYPE atype;
-                                                hr = pAct->get_Type(&atype);
-                                                if (SUCCEEDED(hr) && atype == TASK_ACTION_EXEC) {
-                                                    IExecAction* pExec = NULL;
-                                                    hr = pAct->QueryInterface(IID_IExecAction, (void**)&pExec);
-                                                    if (SUCCEEDED(hr) && pExec) {
-                                                        BSTR pathB = NULL, argsB = NULL;
-                                                        pExec->get_Path(&pathB);
-                                                        pExec->get_Arguments(&argsB);
-                                                        std::wstring full(pathB ? pathB : L"");
-                                                        full += L" ";
-                                                        full += argsB ? argsB : L"";
-                                                        std::wstring lf = full;
-                                                        ToLowerW(lf);
-                                                        if (lf.find(L"shutdown") != std::wstring::npos ||
-                                                            lf.find(L"poweroff") != std::wstring::npos ||
-                                                            lf.find(L"выключ") != std::wstring::npos) isShutdown = true;
-                                                        if (isShutdown && lowerFolder.find(L"\\microsoft\\windows\\") != std::wstring::npos) {
-                                                            isShutdown = false;
-                                                        }
-                                                        SysFreeString(pathB);
-                                                        SysFreeString(argsB);
-                                                        pExec->Release();
-                                                    }
-                                                }
-                                                pAct->Release();
-                                            }
-                                        }
-                                        pActions->Release();
-                                    }
-                                    pDef->Release();
+                            if (!IsSystemFolder(folderPath)) {
+                                if (NameLooksLikeShutdown(name) || NameLooksLikeShutdown(folderPath)) {
+                                    isShutdown = true;
+                                } else if (ActionLooksLikeShutdown(pTask)) {
+                                    isShutdown = true;
                                 }
                             }
 
                             if (isShutdown) {
                                 std::wstring fullPath = GetFullTaskPath(folderPath, name);
-                                toDelete.push_back({fullPath, pFolder});
+
+                                // Бэкап перед отключением
+                                bool backedUp = BackupTaskToFile(pTask, fullPath);
+
+                                // Отключаем (не удаляем!)
+                                VARIANT_BOOL enabled = VARIANT_FALSE;
+                                hr = pTask->put_Enabled(enabled);
+
+                                char nameUtf8[512];
+                                WideCharToMultiByte(CP_UTF8, 0, fullPath.c_str(), -1, nameUtf8, 512, NULL, NULL);
+
+                                if (SUCCEEDED(hr)) {
+                                    log += "[OK] Задача отключена: " + std::string(nameUtf8);
+                                    if (backedUp) log += " (бэкап XML сохранён)";
+                                    log += "\n";
+                                    cancelledCount++;
+                                } else {
+                                    if (hr == E_ACCESSDENIED || hr == 0x80070005) {
+                                        log += "[FAIL] Нет прав для отключения: " + std::string(nameUtf8) +
+                                               " (нужен запуск от администратора)\n";
+                                    } else {
+                                        log += "[FAIL] Не удалось отключить: " + std::string(nameUtf8) +
+                                               " (hr=" + std::to_string((long)hr) + ")\n";
+                                    }
+                                }
                             }
 
                             pTask->Release();
@@ -806,24 +880,6 @@ int CancelAllShutdowns(char* outLog, int logSize)
                             if (SUCCEEDED(hr) && pSub) folders.push_back(pSub);
                         }
                         pSubs->Release();
-                    }
-                }
-
-                for (auto& item : toDelete) {
-                    hr = item.second->DeleteTask(_bstr_t(item.first.c_str()), 0);
-                    if (SUCCEEDED(hr)) {
-                        char nameUtf8[512];
-                        WideCharToMultiByte(CP_UTF8, 0, item.first.c_str(), -1, nameUtf8, 512, NULL, NULL);
-                        log += "[OK] Удалена задача: " + std::string(nameUtf8) + "\n";
-                        cancelledCount++;
-                    } else {
-                        char nameUtf8[512];
-                        WideCharToMultiByte(CP_UTF8, 0, item.first.c_str(), -1, nameUtf8, 512, NULL, NULL);
-                        if (hr == E_ACCESSDENIED || hr == 0x80070005) {
-                            log += "[FAIL] Нет прав для удаления: " + std::string(nameUtf8) + " (нужен запуск от администратора)\n";
-                        } else {
-                            log += "[FAIL] Не удалось удалить: " + std::string(nameUtf8) + " (hr=" + std::to_string((long)hr) + ")\n";
-                        }
                     }
                 }
 

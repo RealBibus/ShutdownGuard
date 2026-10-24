@@ -1,8 +1,8 @@
 {
   "version": 2,
-  "dgSpecHash": "EHt6JVRSo2s=",
+  "dgSpecHash": "QM0d5R9usxk=",
   "success": true,
-  "projectFilePath": "C:\\Users\\den66\\OneDrive\\Desktop\\Важное\\ShutdownGuard\\installer\\ShutdownGuard.csproj",
+  "projectFilePath": "C:\\githubprojects\\ShutdownGuard\\ShutdownGuard\\ShutdownGuard\\installer\\ShutdownGuard.csproj",
   "expectedPackageFiles": [
     "C:\\Users\\den66\\.nuget\\packages\\microsoft.net.illink.tasks\\8.0.28\\microsoft.net.illink.tasks.8.0.28.nupkg.sha512",
     "C:\\Users\\den66\\.nuget\\packages\\system.codedom\\8.0.0\\system.codedom.8.0.0.nupkg.sha512",

@@ -78,6 +78,10 @@ public class CancellationRecord
 
 public partial class MainWindow : Window
 {
+    private static readonly string AppDataDir = Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+        "ShutdownGuard");
+
     private DispatcherTimer _monitorTimer = null!;
     private DispatcherTimer _countdownTimer = null!;
     private DispatcherTimer _fastPollTimer = null!;
@@ -92,10 +96,14 @@ public partial class MainWindow : Window
     private int _lastShutdownPid = -1;
     private List<CancellationRecord> _cancellationHistory = new();
     private readonly string _historyPath;
+    private DateTime _lastAutoCancelTime = DateTime.MinValue;
+    private readonly object _logLock = new();
 
     public MainWindow()
     {
-        _historyPath = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "cancellations.json");
+        try { Directory.CreateDirectory(AppDataDir); } catch { }
+        _historyPath = Path.Combine(AppDataDir, "cancellations.json");
+
         try
         {
             InitializeComponent();
@@ -121,7 +129,6 @@ public partial class MainWindow : Window
             pulse.Begin(StatusIndicator, true);
 
             LoadHistory();
-            // RefreshHistoryUI will be called after UI is fully initialized
             _isAdmin = IsUserAdmin();
             if (!_isAdmin)
             {
@@ -155,6 +162,7 @@ public partial class MainWindow : Window
             CheckScheduledShutdown();
 
             AddLog("ShutdownGuard v2.0 запущен. Автоматическая защита активна.");
+            AddLog($"[INFO] Данные: {AppDataDir}");
             RefreshHistoryUI();
         }
         catch (Exception ex)
@@ -183,15 +191,23 @@ public partial class MainWindow : Window
             _notifyIcon = new WinForms.NotifyIcon
             {
                 Icon = System.Drawing.SystemIcons.Shield,
-                Text = "ShutdownGuard — Защита активна",
+                Text = "ShutdownGuard — защита активна. ПКМ для меню.",
                 Visible = true
             };
 
             var contextMenu = new WinForms.ContextMenuStrip();
             contextMenu.Items.Add("Открыть", null, (s, e) => ShowWindow());
             contextMenu.Items.Add("Отменить отключение", null, (s, e) => CancelShutdownNow());
+            contextMenu.Items.Add("Папка с данными", null, (s, e) =>
+            {
+                try { Process.Start("explorer.exe", AppDataDir); } catch { }
+            });
             contextMenu.Items.Add(new WinForms.ToolStripSeparator());
-            contextMenu.Items.Add("Выход", null, (s, e) => { _notifyIcon.Dispose(); System.Windows.Application.Current.Shutdown(); });
+            contextMenu.Items.Add("Выход", null, (s, e) =>
+            {
+                _notifyIcon.Dispose();
+                System.Windows.Application.Current.Shutdown();
+            });
 
             _notifyIcon.ContextMenuStrip = contextMenu;
             _notifyIcon.DoubleClick += (s, e) => ShowWindow();
@@ -211,54 +227,57 @@ public partial class MainWindow : Window
             _shutdownProcessWatcher = new ManagementEventWatcher(query);
             _shutdownProcessWatcher.EventArrived += (s, e) =>
             {
+                if (!_isMonitoringAllShutdowns) return;
+
                 try
                 {
                     var target = e.NewEvent["TargetInstance"] as ManagementBaseObject;
-                    if (target != null)
+                    if (target == null) return;
+
+                    string? cmdLine = target["CommandLine"]?.ToString();
+                    int pid = Convert.ToInt32(target["ProcessId"]);
+                    if (pid == _lastShutdownPid) return;
+                    _lastShutdownPid = pid;
+
+                    if (string.IsNullOrEmpty(cmdLine)) return;
+
+                    // Только /s и /r (shutdown/reboot). /a (abort), /l (logoff), /h (hibernate) НЕ трогаем.
+                    bool isShutdownOrReboot =
+                        System.Text.RegularExpressions.Regex.IsMatch(cmdLine, @"(^|\s)/(s|r)(\s|$)", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+
+                    if (!isShutdownOrReboot)
                     {
-                        string? cmdLine = target["CommandLine"]?.ToString();
-                        int pid = Convert.ToInt32(target["ProcessId"]);
-                        if (pid == _lastShutdownPid) return;
-                        _lastShutdownPid = pid;
+                        Dispatcher.Invoke(() => AddLog($"[WATCHER] shutdown.exe (PID {pid}) — не shutdown/reboot, пропускаем: {cmdLine}"));
+                        return;
+                    }
 
-                        if (!string.IsNullOrEmpty(cmdLine))
+                    var match = System.Text.RegularExpressions.Regex.Match(cmdLine, @"/(t|time)\s*(\d+)",
+                        System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+
+                    if (match.Success && int.TryParse(match.Groups[2].Value, out int seconds))
+                    {
+                        Dispatcher.Invoke(() =>
                         {
-                            var match = System.Text.RegularExpressions.Regex.Match(cmdLine, @"/(t|time)\s*(\d+)",
-                                System.Text.RegularExpressions.RegexOptions.IgnoreCase);
-                            if (match.Success && int.TryParse(match.Groups[2].Value, out int seconds))
+                            AddLog($"[WATCHER] Обнаружен shutdown.exe (PID {pid}): /t {seconds}");
+                            var task = new ShutdownTask
                             {
-                                Dispatcher.Invoke(() =>
-                                {
-                                    AddLog($"[WATCHER] Обнаружен shutdown.exe (PID {pid}): /t {seconds}");
-                                    var task = new ShutdownTask
-                                    {
-                                        Name = "Active Shutdown Process (shutdown.exe)",
-                                        Path = "Process",
-                                        FullPath = "Process",
-                                        NextRun = DateTime.Now.AddSeconds(seconds).ToString("yyyy-MM-dd HH:mm:ss"),
-                                        SecondsRemaining = seconds,
-                                        Source = 2
-                                    };
-                                    _detectedTasks = new[] { task };
-                                    _nextShutdownTime = DateTime.Now.AddSeconds(seconds);
-                                    UpdateUIWithShutdown(_nextShutdownTime.Value, task);
-                                    ShowNotification("ShutdownGuard", $"Обнаружено отключение через {seconds} сек!", WinForms.ToolTipIcon.Warning);
-
-                                    if (_autoCancelEnabled)
-                                    {
-                                        AddLog("[AUTO] Авто-отмена...");
-                                        CancelShutdownNow();
-                                    }
-                                });
-                            }
-                            else
-                            {
-                                Dispatcher.Invoke(() =>
-                                {
-                                    AddLog($"[WATCHER] shutdown.exe запущен, но таймер не распознан: {cmdLine}");
-                                });
-                            }
-                        }
+                                Name = "Active Shutdown Process (shutdown.exe)",
+                                Path = "Process",
+                                FullPath = "Process",
+                                NextRun = DateTime.Now.AddSeconds(seconds).ToString("yyyy-MM-dd HH:mm:ss"),
+                                SecondsRemaining = seconds,
+                                Source = 2
+                            };
+                            _detectedTasks = new[] { task };
+                            _nextShutdownTime = DateTime.Now.AddSeconds(seconds);
+                            UpdateUIWithShutdown(_nextShutdownTime.Value, task);
+                            ShowNotification("ShutdownGuard", $"Обнаружено отключение через {seconds} сек!", WinForms.ToolTipIcon.Warning);
+                            TryAutoCancel("WMI-наблюдатель");
+                        });
+                    }
+                    else
+                    {
+                        Dispatcher.Invoke(() => AddLog($"[WATCHER] shutdown.exe без /t: {cmdLine}"));
                     }
                 }
                 catch (Exception ex)
@@ -277,9 +296,11 @@ public partial class MainWindow : Window
 
     private void SetupFastPollTimer()
     {
-        _fastPollTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(200) };
+        _fastPollTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(500) };
         _fastPollTimer.Tick += (s, e) =>
         {
+            if (!_isMonitoringAllShutdowns) return;
+
             try
             {
                 var procs = Process.GetProcessesByName("shutdown");
@@ -289,57 +310,51 @@ public partial class MainWindow : Window
                     {
                         if (proc.Id == _lastShutdownPid) { proc.Dispose(); continue; }
                         _lastShutdownPid = proc.Id;
+
                         using (var searcher = new ManagementObjectSearcher(
                             $"SELECT CommandLine FROM Win32_Process WHERE ProcessId={proc.Id}"))
                         {
                             foreach (ManagementObject obj in searcher.Get())
                             {
                                 string? cmdLine = obj["CommandLine"]?.ToString();
-                                if (!string.IsNullOrEmpty(cmdLine))
-                                {
-                                    var match = System.Text.RegularExpressions.Regex.Match(cmdLine, @"/(t|time)\s*(\d+)",
-                                        System.Text.RegularExpressions.RegexOptions.IgnoreCase);
-                                    if (match.Success && int.TryParse(match.Groups[2].Value, out int seconds))
-                                    {
-                                        if (_nextShutdownTime == null ||
-                                            Math.Abs((_nextShutdownTime.Value - DateTime.Now.AddSeconds(seconds)).TotalSeconds) > 5)
-                                        {
-                                            Dispatcher.Invoke(() =>
-                                            {
-                                                AddLog($"[FASTPOLL] Обнаружен shutdown.exe (PID {proc.Id}): {seconds}с");
-                                                var task = new ShutdownTask
-                                                {
-                                                    Name = "Active Shutdown Process (shutdown.exe)",
-                                                    Path = "Process",
-                                                    FullPath = "Process",
-                                                    NextRun = DateTime.Now.AddSeconds(seconds).ToString("yyyy-MM-dd HH:mm:ss"),
-                                                    SecondsRemaining = seconds,
-                                                    Source = 2
-                                                };
-                                                _detectedTasks = new[] { task };
-                                                _nextShutdownTime = DateTime.Now.AddSeconds(seconds);
-                                                UpdateUIWithShutdown(_nextShutdownTime.Value, task);
+                                if (string.IsNullOrEmpty(cmdLine)) continue;
 
-                                                if (_autoCancelEnabled)
-                                                {
-                                                    AddLog("[AUTO] Авто-отмена...");
-                                                    CancelShutdownNow();
-                                                }
-                                            });
-                                        }
-                                    }
-                                }
+                                bool isShutdownOrReboot =
+                                    System.Text.RegularExpressions.Regex.IsMatch(cmdLine, @"(^|\s)/(s|r)(\s|$)", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+                                if (!isShutdownOrReboot) continue;
+
+                                var match = System.Text.RegularExpressions.Regex.Match(cmdLine, @"/(t|time)\s*(\d+)",
+                                    System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+                                if (!match.Success || !int.TryParse(match.Groups[2].Value, out int seconds)) continue;
+
+                                Dispatcher.Invoke(() =>
+                                {
+                                    AddLog($"[FASTPOLL] Обнаружен shutdown.exe (PID {proc.Id}): {seconds}с");
+                                    var task = new ShutdownTask
+                                    {
+                                        Name = "Active Shutdown Process (shutdown.exe)",
+                                        Path = "Process",
+                                        FullPath = "Process",
+                                        NextRun = DateTime.Now.AddSeconds(seconds).ToString("yyyy-MM-dd HH:mm:ss"),
+                                        SecondsRemaining = seconds,
+                                        Source = 2
+                                    };
+                                    _detectedTasks = new[] { task };
+                                    _nextShutdownTime = DateTime.Now.AddSeconds(seconds);
+                                    UpdateUIWithShutdown(_nextShutdownTime.Value, task);
+                                    TryAutoCancel("Fast-poll");
+                                });
                             }
                         }
-                        proc.Dispose();
                     }
-                    catch { proc?.Dispose(); }
+                    catch { }
+                    finally { try { proc.Dispose(); } catch { } }
                 }
             }
             catch { }
         };
         _fastPollTimer.Start();
-        AddLog("[FASTPOLL] Быстрый опрос процессов (200мс) запущен.");
+        AddLog("[FASTPOLL] Быстрый опрос процессов (500мс) запущен.");
     }
 
     private void LoadHistory()
@@ -350,10 +365,7 @@ public partial class MainWindow : Window
             {
                 string json = File.ReadAllText(_historyPath);
                 var history = JsonSerializer.Deserialize<List<CancellationRecord>>(json);
-                if (history != null)
-                {
-                    _cancellationHistory = history;
-                }
+                if (history != null) _cancellationHistory = history;
             }
         }
         catch (Exception ex)
@@ -395,19 +407,12 @@ public partial class MainWindow : Window
     {
         Dispatcher.Invoke(() =>
         {
-            var historyPanel = this.FindName("HistoryPanel") as StackPanel;
-            var cancelCountText = this.FindName("CancelCountText") as TextBlock;
-            var historyScroll = this.FindName("HistoryScrollViewer") as ScrollViewer;
-
-            if (historyPanel == null) return;
-
-            historyPanel.Children.Clear();
-            if (cancelCountText != null)
-                cancelCountText.Text = $"{_cancellationHistory.Count} отмен";
+            HistoryPanel.Children.Clear();
+            CancelCountText.Text = $"{_cancellationHistory.Count} отмен";
 
             if (_cancellationHistory.Count == 0)
             {
-                historyPanel.Children.Add(new TextBlock
+                HistoryPanel.Children.Add(new TextBlock
                 {
                     Text = "История пуста",
                     FontSize = 12,
@@ -466,10 +471,10 @@ public partial class MainWindow : Window
                 grid.Children.Add(infoStack);
 
                 border.Child = grid;
-                historyPanel.Children.Add(border);
+                HistoryPanel.Children.Add(border);
             }
 
-            historyScroll?.ScrollToTop();
+            HistoryScrollViewer.ScrollToTop();
         });
     }
 
@@ -477,9 +482,22 @@ public partial class MainWindow : Window
     {
         try
         {
-            string newsPath = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "news.json");
+            // Ищем news.json сначала в LocalAppData (переопределение), потом рядом с exe
+            string newsLocal = Path.Combine(AppDataDir, "news.json");
+            string newsExe = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "news.json");
+            string newsPath = File.Exists(newsLocal) ? newsLocal : newsExe;
+
             if (File.Exists(newsPath))
             {
+                // Ограничение размера — защита от гигантских файлов
+                var fi = new FileInfo(newsPath);
+                if (fi.Length > 256 * 1024)
+                {
+                    AddLog("[NEWS] news.json слишком большой (>256KB), пропускаем.");
+                    LoadDefaultNews();
+                    return;
+                }
+
                 string json = File.ReadAllText(newsPath);
                 var news = JsonSerializer.Deserialize<NewsItem[]>(json);
                 if (news != null && news.Length > 0)
@@ -557,83 +575,54 @@ public partial class MainWindow : Window
                             NewsPanel.Children.Add(border);
                         }
                     });
-                    AddLog($"[NEWS] Загружено {news.Length} новостей.");
+                    AddLog($"[NEWS] Загружено {news.Length} новостей из {newsPath}");
+                    return;
                 }
             }
-            else
-            {
-                Dispatcher.Invoke(() =>
-                {
-                    NewsPanel.Children.Clear();
-                    var border = new Border
-                    {
-                        Background = (SolidColorBrush)FindResource("BgCardBrush"),
-                        BorderBrush = (SolidColorBrush)FindResource("BorderBrush"),
-                        BorderThickness = new Thickness(1),
-                        CornerRadius = new CornerRadius(10),
-                        Padding = new Thickness(16),
-                        Margin = new Thickness(0, 0, 0, 8)
-                    };
-                    var stack = new StackPanel();
-                    var titleRow = new Grid();
-                    titleRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-                    titleRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
 
-                    var newBadge = new Border
-                    {
-                        Background = (SolidColorBrush)FindResource("AccentBrush"),
-                        CornerRadius = new CornerRadius(4),
-                        Padding = new Thickness(6, 2, 6, 2),
-                        Margin = new Thickness(0, 0, 8, 0),
-                        VerticalAlignment = VerticalAlignment.Center
-                    };
-                    newBadge.Child = new TextBlock
-                    {
-                        Text = "NEW",
-                        FontSize = 10,
-                        FontWeight = FontWeights.Bold,
-                        Foreground = System.Windows.Media.Brushes.White
-                    };
-                    Grid.SetColumn(newBadge, 0);
-                    titleRow.Children.Add(newBadge);
-
-                    var titleText = new TextBlock
-                    {
-                        Text = "Полная масштабная переработка!",
-                        FontSize = 14,
-                        FontWeight = FontWeights.SemiBold,
-                        Foreground = (SolidColorBrush)FindResource("TextPrimaryBrush"),
-                        VerticalAlignment = VerticalAlignment.Center
-                    };
-                    Grid.SetColumn(titleText, 1);
-                    titleRow.Children.Add(titleText);
-
-                    stack.Children.Add(titleRow);
-                    stack.Children.Add(new TextBlock
-                    {
-                        Text = "23.07.2026",
-                        FontSize = 11,
-                        Foreground = (SolidColorBrush)FindResource("TextSecondaryBrush"),
-                        Margin = new Thickness(0, 4, 0, 0)
-                    });
-                    stack.Children.Add(new TextBlock
-                    {
-                        Text = "ShutdownGuard v2.0 — полностью переписан. WMI-наблюдатель, быстрый опрос, авто-отмена, история отмен, плавные анимации.",
-                        FontSize = 12,
-                        Foreground = (SolidColorBrush)FindResource("TextSecondaryBrush"),
-                        TextWrapping = TextWrapping.Wrap,
-                        Margin = new Thickness(0, 6, 0, 0)
-                    });
-
-                    border.Child = stack;
-                    NewsPanel.Children.Add(border);
-                });
-            }
+            LoadDefaultNews();
         }
         catch (Exception ex)
         {
             AddLog($"[NEWS] Ошибка загрузки: {ex.Message}");
+            LoadDefaultNews();
         }
+    }
+
+    private void LoadDefaultNews()
+    {
+        Dispatcher.Invoke(() =>
+        {
+            NewsPanel.Children.Clear();
+            var border = new Border
+            {
+                Background = (SolidColorBrush)FindResource("BgCardBrush"),
+                BorderBrush = (SolidColorBrush)FindResource("BorderBrush"),
+                BorderThickness = new Thickness(1),
+                CornerRadius = new CornerRadius(10),
+                Padding = new Thickness(16),
+                Margin = new Thickness(0, 0, 0, 8)
+            };
+            var stack = new StackPanel();
+            stack.Children.Add(new TextBlock
+            {
+                Text = "ShutdownGuard v2.0",
+                FontSize = 14,
+                FontWeight = FontWeights.SemiBold,
+                Foreground = (SolidColorBrush)FindResource("TextPrimaryBrush")
+            });
+            stack.Children.Add(new TextBlock
+            {
+                Text = "Создайте news.json в папке программы или в %LOCALAPPDATA%\\ShutdownGuard\\, " +
+                       "чтобы отображать здесь свои новости.",
+                FontSize = 12,
+                Foreground = (SolidColorBrush)FindResource("TextSecondaryBrush"),
+                TextWrapping = TextWrapping.Wrap,
+                Margin = new Thickness(0, 6, 0, 0)
+            });
+            border.Child = stack;
+            NewsPanel.Children.Add(border);
+        });
     }
 
     private void ShowWindow()
@@ -670,15 +659,18 @@ public partial class MainWindow : Window
                 foreach (ManagementObject obj in searcher.Get())
                 {
                     string? cmdLine = obj["CommandLine"]?.ToString();
-                    if (!string.IsNullOrEmpty(cmdLine))
-                    {
-                        var match = System.Text.RegularExpressions.Regex.Match(cmdLine, @"/(t|time)\s*(\d+)",
+                    if (string.IsNullOrEmpty(cmdLine)) continue;
+
+                    // только /s или /r
+                    bool isShutdownOrReboot =
+                        System.Text.RegularExpressions.Regex.IsMatch(cmdLine, @"(^|\s)/(s|r)(\s|$)",
                             System.Text.RegularExpressions.RegexOptions.IgnoreCase);
-                        if (match.Success && int.TryParse(match.Groups[2].Value, out int seconds))
-                        {
-                            return seconds;
-                        }
-                    }
+                    if (!isShutdownOrReboot) continue;
+
+                    var match = System.Text.RegularExpressions.Regex.Match(cmdLine, @"/(t|time)\s*(\d+)",
+                        System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+                    if (match.Success && int.TryParse(match.Groups[2].Value, out int seconds))
+                        return seconds;
                 }
             }
         }
@@ -691,71 +683,39 @@ public partial class MainWindow : Window
 
     private void CheckScheduledShutdown()
     {
-        int wmiSeconds = GetShutdownTimerFromWMI();
-        bool wmiFound = wmiSeconds >= 0;
-
-        if (!_pluginLoaded)
-        {
-            if (wmiFound)
-            {
-                _nextShutdownTime = DateTime.Now.AddSeconds(wmiSeconds);
-                var task = new ShutdownTask
-                {
-                    Name = "Active Shutdown Process (shutdown.exe)",
-                    Path = "Process",
-                    FullPath = "Process",
-                    NextRun = _nextShutdownTime.Value.ToString("yyyy-MM-dd HH:mm:ss"),
-                    SecondsRemaining = wmiSeconds,
-                    Source = 2
-                };
-                _detectedTasks = new[] { task };
-                UpdateUIWithShutdown(_nextShutdownTime.Value, task);
-                if (_autoCancelEnabled)
-                {
-                    AddLog("[AUTO] Обнаружено отключение через WMI — авто-отмена...");
-                    CancelShutdownNow();
-                }
-                return;
-            }
-            ResetUINoShutdown();
-            return;
-        }
+        if (!_isMonitoringAllShutdowns) return;
 
         try
         {
+            int wmiSeconds = GetShutdownTimerFromWMI();
+            bool wmiFound = wmiSeconds >= 0;
+
+            if (!_pluginLoaded)
+            {
+                if (wmiFound)
+                {
+                    _nextShutdownTime = DateTime.Now.AddSeconds(wmiSeconds);
+                    var task = new ShutdownTask
+                    {
+                        Name = "Active Shutdown Process (shutdown.exe)",
+                        Path = "Process",
+                        FullPath = "Process",
+                        NextRun = _nextShutdownTime.Value.ToString("yyyy-MM-dd HH:mm:ss"),
+                        SecondsRemaining = wmiSeconds,
+                        Source = 2
+                    };
+                    _detectedTasks = new[] { task };
+                    UpdateUIWithShutdown(_nextShutdownTime.Value, task);
+                    TryAutoCancel("WMI fallback");
+                    return;
+                }
+                ResetUINoShutdown();
+                return;
+            }
+
             var sb = new StringBuilder(32768);
             int count = ShutdownGuardNative.CheckScheduledShutdowns(sb, sb.Capacity);
             string json = sb.ToString();
-
-            int pluginCount = 0;
-            try
-            {
-                using var doc = System.Text.Json.JsonDocument.Parse(json);
-                if (doc.RootElement.TryGetProperty("count", out var c)) pluginCount = c.GetInt32();
-            }
-            catch { }
-
-            if (wmiFound && (count <= 0 || string.IsNullOrEmpty(json) || pluginCount == 0))
-            {
-                _nextShutdownTime = DateTime.Now.AddSeconds(wmiSeconds);
-                var task = new ShutdownTask
-                {
-                    Name = "Active Shutdown Process (shutdown.exe)",
-                    Path = "Process",
-                    FullPath = "Process",
-                    NextRun = _nextShutdownTime.Value.ToString("yyyy-MM-dd HH:mm:ss"),
-                    SecondsRemaining = wmiSeconds,
-                    Source = 2
-                };
-                _detectedTasks = new[] { task };
-                UpdateUIWithShutdown(_nextShutdownTime.Value, task);
-                if (_autoCancelEnabled)
-                {
-                    AddLog("[AUTO] WMI нашёл отключение — авто-отмена...");
-                    CancelShutdownNow();
-                }
-                return;
-            }
 
             if (count > 0 && !string.IsNullOrEmpty(json))
             {
@@ -763,37 +723,28 @@ public partial class MainWindow : Window
                 {
                     var options = new JsonSerializerOptions { PropertyNameCaseInsensitive = true };
                     var result = JsonSerializer.Deserialize<ShutdownCheckResult>(json, options);
+
                     if (result != null && result.Tasks != null && result.Tasks.Length > 0)
                     {
-                        if (wmiFound)
+                        // Если плагин НЕ нашёл shutdown.exe, но WMI нашёл — добавляем WMI-задачу.
+                        // Если плагин УЖЕ нашёл (Source==2) — НЕ трогаем его secondsRemaining
+                        // (плагин через NtQuerySystemInformation(0x25) даёт точное оставшееся время,
+                        //  а WMI отдаёт ИСХОДНОЕ значение /t, что ломает обратный отсчёт).
+                        if (wmiFound && !result.Tasks.Any(t => t.Source == 2))
                         {
-                            bool updated = false;
-                            for (int i = 0; i < result.Tasks.Length; i++)
+                            var wmiTask = new ShutdownTask
                             {
-                                if (result.Tasks[i].Source == 2)
-                                {
-                                    result.Tasks[i].SecondsRemaining = wmiSeconds;
-                                    result.Tasks[i].NextRun = DateTime.Now.AddSeconds(wmiSeconds).ToString("yyyy-MM-dd HH:mm:ss");
-                                    updated = true;
-                                    break;
-                                }
-                            }
-                            if (!updated)
-                            {
-                                var wmiTask = new ShutdownTask
-                                {
-                                    Name = "Active Shutdown Process (shutdown.exe)",
-                                    Path = "Process",
-                                    FullPath = "Process",
-                                    NextRun = DateTime.Now.AddSeconds(wmiSeconds).ToString("yyyy-MM-dd HH:mm:ss"),
-                                    SecondsRemaining = wmiSeconds,
-                                    Source = 2
-                                };
-                                var list = result.Tasks.ToList();
-                                list.Insert(0, wmiTask);
-                                result.Tasks = list.ToArray();
-                                result.Count = list.Count;
-                            }
+                                Name = "Active Shutdown Process (shutdown.exe)",
+                                Path = "Process",
+                                FullPath = "Process",
+                                NextRun = DateTime.Now.AddSeconds(wmiSeconds).ToString("yyyy-MM-dd HH:mm:ss"),
+                                SecondsRemaining = wmiSeconds,
+                                Source = 2
+                            };
+                            var list = result.Tasks.ToList();
+                            list.Insert(0, wmiTask);
+                            result.Tasks = list.ToArray();
+                            result.Count = list.Count;
                         }
 
                         _detectedTasks = result.Tasks;
@@ -839,11 +790,7 @@ public partial class MainWindow : Window
                                 UpdateUIWithUnknownShutdown(nearest);
                             }
 
-                            if (_autoCancelEnabled)
-                            {
-                                AddLog("[AUTO] Обнаружено отключение в планировщике — авто-отмена...");
-                                CancelShutdownNow();
-                            }
+                            TryAutoCancel("планировщик задач");
                             return;
                         }
                     }
@@ -860,6 +807,18 @@ public partial class MainWindow : Window
         {
             AddLog($"[PLUGIN] Ошибка проверки: {ex.Message}");
         }
+    }
+
+    private void TryAutoCancel(string reason)
+    {
+        if (!_autoCancelEnabled || !_isMonitoringAllShutdowns) return;
+
+        // Не даём авто-отмене сработать 10 раз подряд с разных источников
+        if ((DateTime.Now - _lastAutoCancelTime).TotalSeconds < 5) return;
+        _lastAutoCancelTime = DateTime.Now;
+
+        AddLog($"[AUTO] {reason} — авто-отмена...");
+        CancelShutdownNow();
     }
 
     private void ResetUINoShutdown()
@@ -927,8 +886,6 @@ public partial class MainWindow : Window
                 if (remaining.TotalSeconds > 0)
                 {
                     CountdownText.Text = $"Осталось: {remaining:hh\\:mm\\:ss}";
-                    if (ClockHand.RenderTransform is RotateTransform rt)
-                        rt.Angle = (DateTime.Now.Second / 60.0) * 360;
                 }
                 else
                 {
@@ -939,9 +896,10 @@ public partial class MainWindow : Window
             else
             {
                 CountdownText.Text = "Нет запланированных отключений";
-                if (ClockHand.RenderTransform is RotateTransform rt)
-                    rt.Angle = (DateTime.Now.Second / 60.0) * 360;
             }
+
+            if (ClockHand.RenderTransform is RotateTransform rt)
+                rt.Angle = (DateTime.Now.Second / 60.0) * 360;
         });
     }
 
@@ -1004,7 +962,9 @@ public partial class MainWindow : Window
                 ShowNotification("ShutdownGuard", $"Отменено {cancelled} запланированных отключений!", WinForms.ToolTipIcon.Info);
 
                 string cancelledName = _detectedTasks.Length > 0 ? _detectedTasks[0].Name : "Неизвестная задача";
-                string cancelledSource = _detectedTasks.Length > 0 ? (_detectedTasks[0].Source == 1 ? "Планировщик" : "shutdown /t") : "Неизвестно";
+                string cancelledSource = _detectedTasks.Length > 0
+                    ? (_detectedTasks[0].Source switch { 1 => "Планировщик", 2 => "shutdown /t", 3 => "WMIC", _ => "Неизвестно" })
+                    : "Неизвестно";
                 AddToHistory(cancelledName, cancelledSource, "Авто-отмена");
 
                 _nextShutdownTime = null;
@@ -1047,13 +1007,26 @@ public partial class MainWindow : Window
 
     private void AddLog(string message)
     {
+        string line = $"[{DateTime.Now:HH:mm:ss}] {message}";
+
         try
         {
             Dispatcher.Invoke(() =>
             {
-                LogTextBlock.Text += $"[{DateTime.Now:HH:mm:ss}] {message}\n";
+                LogTextBlock.Text += line + "\n";
                 LogScrollViewer.ScrollToEnd();
             });
+        }
+        catch { }
+
+        // Файловый лог с суточной ротацией
+        try
+        {
+            string logPath = Path.Combine(AppDataDir, $"log_{DateTime.Now:yyyyMMdd}.txt");
+            lock (_logLock)
+            {
+                File.AppendAllText(logPath, line + Environment.NewLine);
+            }
         }
         catch { }
     }
@@ -1133,15 +1106,22 @@ public partial class MainWindow : Window
             DragMove();
     }
 
+    // Кнопка "−" — свернуть в таскбар
     private void MinimizeButton_Click(object sender, RoutedEventArgs e)
     {
         WindowState = WindowState.Minimized;
     }
 
+    // Кнопка "×" — скрыть в трей (программа продолжает работать)
     private void CloseButton_Click(object sender, RoutedEventArgs e)
     {
         Hide();
-        try { _notifyIcon?.ShowBalloonTip(3000, "ShutdownGuard", "Программа свёрнута в трей и продолжает работать.", WinForms.ToolTipIcon.Info); }
+        try
+        {
+            _notifyIcon?.ShowBalloonTip(3000, "ShutdownGuard",
+                "Свёрнуто в трей. Защита продолжает работать. ПКМ по иконке — меню.",
+                WinForms.ToolTipIcon.Info);
+        }
         catch { }
     }
 
@@ -1165,18 +1145,26 @@ public partial class MainWindow : Window
     {
         _isMonitoringAllShutdowns = true;
         AddLog("Мониторинг отключений включён.");
+        CheckScheduledShutdown();
     }
+
     private void AllShutdownsToggle_Unchecked(object sender, RoutedEventArgs e)
     {
         _isMonitoringAllShutdowns = false;
         AddLog("Мониторинг отключений отключён.");
+        ResetUINoShutdown();
     }
 
     private void AutoCancelToggle_Checked(object sender, RoutedEventArgs e)
     {
         _autoCancelEnabled = true;
         AddLog("Авто-отмена отключения включена.");
+
+        // Авто-отмена без мониторинга не имеет смысла — предупреждаем
+        if (!_isMonitoringAllShutdowns)
+            AddLog("[WARN] Мониторинг выключен — авто-отмена не сработает.");
     }
+
     private void AutoCancelToggle_Unchecked(object sender, RoutedEventArgs e)
     {
         _autoCancelEnabled = false;

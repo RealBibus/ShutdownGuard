@@ -1,0 +1,14 @@
+C:\githubprojects\ShutdownGuard\ShutdownGuard\ShutdownGuard\obj\Debug\net8.0-windows\win-x64\ShutdownGuard.csproj.AssemblyReference.cache
+C:\githubprojects\ShutdownGuard\ShutdownGuard\ShutdownGuard\obj\Debug\net8.0-windows\win-x64\MainWindow.baml
+C:\githubprojects\ShutdownGuard\ShutdownGuard\ShutdownGuard\obj\Debug\net8.0-windows\win-x64\Styles.baml
+C:\githubprojects\ShutdownGuard\ShutdownGuard\ShutdownGuard\obj\Debug\net8.0-windows\win-x64\App.baml
+C:\githubprojects\ShutdownGuard\ShutdownGuard\ShutdownGuard\obj\Debug\net8.0-windows\win-x64\MainWindow.g.cs
+C:\githubprojects\ShutdownGuard\ShutdownGuard\ShutdownGuard\obj\Debug\net8.0-windows\win-x64\App.g.cs
+C:\githubprojects\ShutdownGuard\ShutdownGuard\ShutdownGuard\obj\Debug\net8.0-windows\win-x64\ShutdownGuard_Content.g.cs
+C:\githubprojects\ShutdownGuard\ShutdownGuard\ShutdownGuard\obj\Debug\net8.0-windows\win-x64\ShutdownGuard_MarkupCompile.cache
+C:\githubprojects\ShutdownGuard\ShutdownGuard\ShutdownGuard\obj\Debug\net8.0-windows\win-x64\ShutdownGuard.g.resources
+C:\githubprojects\ShutdownGuard\ShutdownGuard\ShutdownGuard\obj\Debug\net8.0-windows\win-x64\ShutdownGuard.GeneratedMSBuildEditorConfig.editorconfig
+C:\githubprojects\ShutdownGuard\ShutdownGuard\ShutdownGuard\obj\Debug\net8.0-windows\win-x64\ShutdownGuard.AssemblyInfoInputs.cache
+C:\githubprojects\ShutdownGuard\ShutdownGuard\ShutdownGuard\obj\Debug\net8.0-windows\win-x64\ShutdownGuard.AssemblyInfo.cs
+C:\githubprojects\ShutdownGuard\ShutdownGuard\ShutdownGuard\obj\Debug\net8.0-windows\win-x64\ShutdownGuard.csproj.CoreCompileInputs.cache
+C:\githubprojects\ShutdownGuard\ShutdownGuard\ShutdownGuard\obj\Debug\net8.0-windows\win-x64\ShutdownGuard.sourcelink.json
