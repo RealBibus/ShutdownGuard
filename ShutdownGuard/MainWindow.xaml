@@ -1,0 +1,264 @@
+<Window x:Class="ShutdownGuard.MainWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
+        xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
+        mc:Ignorable="d"
+        Title="ShutdownGuard" Height="780" Width="520"
+        WindowStartupLocation="CenterScreen"
+        Background="{StaticResource BgDarkBrush}"
+        WindowStyle="None"
+        AllowsTransparency="True"
+        ResizeMode="NoResize">
+
+    <Window.Resources>
+        <Storyboard x:Key="WindowOpen">
+            <DoubleAnimation Storyboard.TargetProperty="Opacity"
+                             From="0" To="1" Duration="0:0:0.3"/>
+            <DoubleAnimation Storyboard.TargetProperty="(UIElement.RenderTransform).(ScaleTransform.ScaleX)"
+                             From="0.95" To="1" Duration="0:0:0.3">
+                <DoubleAnimation.EasingFunction>
+                    <CubicEase EasingMode="EaseOut"/>
+                </DoubleAnimation.EasingFunction>
+            </DoubleAnimation>
+            <DoubleAnimation Storyboard.TargetProperty="(UIElement.RenderTransform).(ScaleTransform.ScaleY)"
+                             From="0.95" To="1" Duration="0:0:0.3">
+                <DoubleAnimation.EasingFunction>
+                    <CubicEase EasingMode="EaseOut"/>
+                </DoubleAnimation.EasingFunction>
+            </DoubleAnimation>
+        </Storyboard>
+    </Window.Resources>
+
+    <Window.RenderTransform>
+        <ScaleTransform ScaleX="1" ScaleY="1"/>
+    </Window.RenderTransform>
+
+    <Border Background="{StaticResource BgDarkBrush}" CornerRadius="20">
+        <Border.Effect>
+            <DropShadowEffect Color="Black" BlurRadius="40" ShadowDepth="10" Opacity="0.6"/>
+        </Border.Effect>
+
+        <Grid>
+            <Grid.RowDefinitions>
+                <RowDefinition Height="Auto"/>
+                <RowDefinition Height="*"/>
+            </Grid.RowDefinitions>
+
+            <!-- Заголовок -->
+            <Border Grid.Row="0" Height="56" Background="Transparent" MouseLeftButtonDown="TitleBar_MouseLeftButtonDown">
+                <Grid>
+                    <StackPanel Orientation="Horizontal" HorizontalAlignment="Left" Margin="20,0">
+                        <Canvas Width="24" Height="24" Margin="0,0,12,0">
+                            <Path Data="M12 2L4 5v6.09c0 5.05 3.41 9.76 8 10.91 4.59-1.15 8-5.86 8-10.91V5l-8-3z"
+                                  Fill="{StaticResource AccentBrush}" Stroke="{StaticResource AccentGlowBrush}" StrokeThickness="1"/>
+                            <Path Data="M9 12l2 2 4-4" Stroke="White" StrokeThickness="2" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round"/>
+                        </Canvas>
+                        <TextBlock Text="ShutdownGuard" FontSize="16" FontWeight="Bold"
+                                   Foreground="{StaticResource TextPrimaryBrush}" VerticalAlignment="Center"/>
+                    </StackPanel>
+
+                    <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,0,8,0">
+                        <Button x:Name="MinimizeButton" Width="40" Height="40" Background="Transparent"
+                                BorderThickness="0" Click="MinimizeButton_Click" Cursor="Hand">
+                            <TextBlock Text="−" FontSize="20" Foreground="{StaticResource TextSecondaryBrush}" VerticalAlignment="Center"/>
+                        </Button>
+                        <Button x:Name="CloseButton" Width="40" Height="40" Background="Transparent"
+                                BorderThickness="0" Click="CloseButton_Click" Cursor="Hand">
+                            <TextBlock Text="×" FontSize="20" Foreground="{StaticResource TextSecondaryBrush}" VerticalAlignment="Center"/>
+                        </Button>
+                    </StackPanel>
+                </Grid>
+            </Border>
+
+            <!-- Основной контент -->
+            <ScrollViewer Grid.Row="1" Style="{StaticResource DarkScrollViewer}" Margin="20,0,20,20">
+                <StackPanel>
+
+                    <!-- Карточка статуса -->
+                    <Border Style="{StaticResource CardStyle}">
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="Auto"/>
+                                <ColumnDefinition Width="*"/>
+                            </Grid.ColumnDefinitions>
+
+                            <Border x:Name="StatusIndicator" Grid.Column="0" Width="16" Height="16"
+                                    CornerRadius="8" Margin="0,0,16,0" VerticalAlignment="Center">
+                                <Border.Background>
+                                    <SolidColorBrush x:Name="StatusBrush" Color="#22C55E"/>
+                                </Border.Background>
+                                <Border.Effect>
+                                    <DropShadowEffect Color="#22C55E" BlurRadius="12" ShadowDepth="0" Opacity="0.6"/>
+                                </Border.Effect>
+                            </Border>
+
+                            <StackPanel Grid.Column="1">
+                                <TextBlock x:Name="StatusTitle" Text="Защита активна" FontSize="18" FontWeight="Bold"
+                                           Foreground="{StaticResource TextPrimaryBrush}"/>
+                                <TextBlock x:Name="StatusSubtitle" Text="Мониторинг запланированного отключения..."
+                                           FontSize="13" Foreground="{StaticResource TextSecondaryBrush}" Margin="0,4,0,0"/>
+                            </StackPanel>
+                        </Grid>
+                    </Border>
+
+                    <!-- Карточка таймера -->
+                    <Border Style="{StaticResource CardStyle}">
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*"/>
+                                <ColumnDefinition Width="Auto"/>
+                            </Grid.ColumnDefinitions>
+
+                            <StackPanel Grid.Column="0">
+                                <TextBlock Text="Следующее отключение" FontSize="13" Foreground="{StaticResource TextSecondaryBrush}"/>
+                                <TextBlock x:Name="NextShutdownText" Text="Не обнаружено" FontSize="22" FontWeight="Bold"
+                                           Foreground="{StaticResource TextPrimaryBrush}" Margin="0,6,0,0"/>
+                                <TextBlock x:Name="CountdownText" Text="--:--:--" FontSize="14"
+                                           Foreground="{StaticResource AccentGlowBrush}" Margin="0,4,0,0"/>
+                            </StackPanel>
+
+                            <Canvas Grid.Column="1" Width="50" Height="50" VerticalAlignment="Center">
+                                <Ellipse Width="50" Height="50" Stroke="#2A2A35" StrokeThickness="3" Fill="Transparent"/>
+                                <Path x:Name="ClockHand" Data="M25 25 L25 10" Stroke="{StaticResource AccentBrush}"
+                                      StrokeThickness="2" StrokeStartLineCap="Round">
+                                    <Path.RenderTransform>
+                                        <RotateTransform CenterX="25" CenterY="25" Angle="0"/>
+                                    </Path.RenderTransform>
+                                </Path>
+                                <Path Data="M25 25 L25 15" Stroke="{StaticResource AccentGlowBrush}"
+                                      StrokeThickness="1.5" StrokeStartLineCap="Round">
+                                    <Path.RenderTransform>
+                                        <RotateTransform CenterX="25" CenterY="25" Angle="0"/>
+                                    </Path.RenderTransform>
+                                </Path>
+                                <Ellipse Width="4" Height="4" Fill="{StaticResource AccentBrush}" Canvas.Left="23" Canvas.Top="23"/>
+                            </Canvas>
+                        </Grid>
+                    </Border>
+
+                    <!-- Карточка защиты -->
+                    <Border Style="{StaticResource CardStyle}">
+                        <StackPanel>
+                            <TextBlock Text="Настройки защиты" FontSize="16" FontWeight="SemiBold"
+                                       Foreground="{StaticResource TextPrimaryBrush}" Margin="0,0,0,16"/>
+
+                            <Grid Margin="0,0,0,12">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="Auto"/>
+                                </Grid.ColumnDefinitions>
+                                <StackPanel Grid.Column="0">
+                                    <TextBlock Text="Автозапуск с Windows" FontSize="14" Foreground="{StaticResource TextPrimaryBrush}"/>
+                                    <TextBlock Text="Запускать при старте системы" FontSize="12"
+                                               Foreground="{StaticResource TextSecondaryBrush}"/>
+                                </StackPanel>
+                                <ToggleButton x:Name="AutoStartToggle" Grid.Column="1" Style="{StaticResource ToggleSwitch}"
+                                              Checked="AutoStartToggle_Checked" Unchecked="AutoStartToggle_Unchecked"/>
+                            </Grid>
+
+                            <Border Height="1" Background="{StaticResource BorderBrush}" Margin="0,8"/>
+
+                            <Grid Margin="0,12,0,0">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="Auto"/>
+                                </Grid.ColumnDefinitions>
+                                <StackPanel Grid.Column="0">
+                                    <TextBlock Text="Мониторинг отключений" FontSize="14" Foreground="{StaticResource TextPrimaryBrush}"/>
+                                    <TextBlock Text="Отслеживать и автоматически отменять"
+                                               FontSize="12" Foreground="{StaticResource TextSecondaryBrush}"/>
+                                </StackPanel>
+                                <ToggleButton x:Name="AllShutdownsToggle" Grid.Column="1" Style="{StaticResource ToggleSwitch}"
+                                              IsChecked="True" Checked="AllShutdownsToggle_Checked" Unchecked="AllShutdownsToggle_Unchecked"/>
+                            </Grid>
+
+                            <Border Height="1" Background="{StaticResource BorderBrush}" Margin="0,8"/>
+
+                            <Grid Margin="0,12,0,0">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="Auto"/>
+                                </Grid.ColumnDefinitions>
+                                <StackPanel Grid.Column="0">
+                                    <TextBlock Text="Авто-отмена отключения" FontSize="14" Foreground="{StaticResource TextPrimaryBrush}"/>
+                                    <TextBlock Text="Мгновенно отменять при обнаружении"
+                                               FontSize="12" Foreground="{StaticResource TextSecondaryBrush}"/>
+                                </StackPanel>
+                                <ToggleButton x:Name="AutoCancelToggle" Grid.Column="1" Style="{StaticResource ToggleSwitch}"
+                                              IsChecked="True" Checked="AutoCancelToggle_Checked" Unchecked="AutoCancelToggle_Unchecked"/>
+                            </Grid>
+                        </StackPanel>
+                    </Border>
+
+                    <!-- Карточка истории отмен -->
+                    <Border Style="{StaticResource CardStyle}">
+                        <StackPanel>
+                            <Grid Margin="0,0,0,12">
+                                <TextBlock Text="История отмен" FontSize="16" FontWeight="SemiBold"
+                                           Foreground="{StaticResource TextPrimaryBrush}" VerticalAlignment="Center"/>
+                                <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+                                    <TextBlock x:Name="CancelCountText" Text="0 отмен" FontSize="12"
+                                               Foreground="{StaticResource AccentGlowBrush}" VerticalAlignment="Center" Margin="0,0,12,0"/>
+                                    <Button Content="Очистить" Background="Transparent"
+                                            BorderThickness="0" Foreground="{StaticResource TextSecondaryBrush}"
+                                            FontSize="12" Click="ClearHistoryButton_Click" Cursor="Hand"/>
+                                </StackPanel>
+                            </Grid>
+                            <Border Background="#0A0A0F" CornerRadius="10" Padding="8" Height="160"
+                                    BorderBrush="{StaticResource BorderBrush}" BorderThickness="1">
+                                <ScrollViewer x:Name="HistoryScrollViewer" VerticalScrollBarVisibility="Auto">
+                                    <StackPanel x:Name="HistoryPanel">
+                                        <TextBlock Text="История пуста" FontSize="12" Foreground="#475569"
+                                                   HorizontalAlignment="Center" Margin="0,60,0,0"
+                                                   x:Name="HistoryEmptyText"/>
+                                    </StackPanel>
+                                </ScrollViewer>
+                            </Border>
+                        </StackPanel>
+                    </Border>
+
+                    <!-- Карточка новостей -->
+                    <Border Style="{StaticResource CardStyle}">
+                        <StackPanel>
+                            <TextBlock Text="Новости" FontSize="16" FontWeight="SemiBold"
+                                       Foreground="{StaticResource TextPrimaryBrush}" Margin="0,0,0,12"/>
+                            <StackPanel x:Name="NewsPanel">
+                            </StackPanel>
+                        </StackPanel>
+                    </Border>
+
+                    <!-- Лог -->
+                    <Border Style="{StaticResource CardStyle}">
+                        <StackPanel>
+                            <Grid Margin="0,0,0,10">
+                                <TextBlock Text="Журнал событий" FontSize="16" FontWeight="SemiBold"
+                                           Foreground="{StaticResource TextPrimaryBrush}" VerticalAlignment="Center"/>
+                                <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+                                    <Button x:Name="CopyLogButton" Content="Копировать" Margin="0,0,8,0"
+                                            Background="Transparent" BorderThickness="0"
+                                            Foreground="{StaticResource AccentGlowBrush}"
+                                            FontSize="12" Click="CopyLogButton_Click" Cursor="Hand"/>
+                                    <Button Content="Очистить" Background="Transparent"
+                                            BorderThickness="0" Foreground="{StaticResource TextSecondaryBrush}"
+                                            FontSize="12" Click="ClearLogButton_Click" Cursor="Hand"/>
+                                </StackPanel>
+                            </Grid>
+                            <Border Background="#0A0A0F" CornerRadius="10" Padding="12" Height="140"
+                                    BorderBrush="{StaticResource BorderBrush}" BorderThickness="1">
+                                <ScrollViewer x:Name="LogScrollViewer" VerticalScrollBarVisibility="Auto">
+                                    <TextBlock x:Name="LogTextBlock" FontSize="12" FontFamily="Consolas"
+                                               Foreground="{StaticResource TextSecondaryBrush}" TextWrapping="Wrap"
+                                               LineHeight="20"/>
+                                </ScrollViewer>
+                            </Border>
+                        </StackPanel>
+                    </Border>
+
+                    <TextBlock Text="ShutdownGuard v2.0"
+                               FontSize="11" Foreground="#475569" HorizontalAlignment="Center" Margin="0,8,0,0"/>
+                </StackPanel>
+            </ScrollViewer>
+        </Grid>
+    </Border>
+</Window>

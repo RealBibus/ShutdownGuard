@@ -1,0 +1,5 @@
+C:\Users\den66\OneDrive\Desktop\Важное\ShutdownGuard\installer\obj\Release\net8.0-windows\win-x64\ShutdownGuard.csproj.AssemblyReference.cache
+C:\Users\den66\OneDrive\Desktop\Важное\ShutdownGuard\installer\obj\Release\net8.0-windows\win-x64\ShutdownGuard.GeneratedMSBuildEditorConfig.editorconfig
+C:\Users\den66\OneDrive\Desktop\Важное\ShutdownGuard\installer\obj\Release\net8.0-windows\win-x64\ShutdownGuard.AssemblyInfoInputs.cache
+C:\Users\den66\OneDrive\Desktop\Важное\ShutdownGuard\installer\obj\Release\net8.0-windows\win-x64\ShutdownGuard.AssemblyInfo.cs
+C:\Users\den66\OneDrive\Desktop\Важное\ShutdownGuard\installer\obj\Release\net8.0-windows\win-x64\ShutdownGuard.csproj.CoreCompileInputs.cache

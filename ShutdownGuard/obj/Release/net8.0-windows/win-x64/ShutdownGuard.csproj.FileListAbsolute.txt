@@ -1,0 +1,13 @@
+C:\Users\den66\OneDrive\Desktop\Важное\ShutdownGuard\obj\Release\net8.0-windows\win-x64\ShutdownGuard.csproj.AssemblyReference.cache
+C:\Users\den66\OneDrive\Desktop\Важное\ShutdownGuard\obj\Release\net8.0-windows\win-x64\MainWindow.baml
+C:\Users\den66\OneDrive\Desktop\Важное\ShutdownGuard\obj\Release\net8.0-windows\win-x64\Styles.baml
+C:\Users\den66\OneDrive\Desktop\Важное\ShutdownGuard\obj\Release\net8.0-windows\win-x64\App.baml
+C:\Users\den66\OneDrive\Desktop\Важное\ShutdownGuard\obj\Release\net8.0-windows\win-x64\MainWindow.g.cs
+C:\Users\den66\OneDrive\Desktop\Важное\ShutdownGuard\obj\Release\net8.0-windows\win-x64\App.g.cs
+C:\Users\den66\OneDrive\Desktop\Важное\ShutdownGuard\obj\Release\net8.0-windows\win-x64\ShutdownGuard_Content.g.cs
+C:\Users\den66\OneDrive\Desktop\Важное\ShutdownGuard\obj\Release\net8.0-windows\win-x64\ShutdownGuard_MarkupCompile.cache
+C:\Users\den66\OneDrive\Desktop\Важное\ShutdownGuard\obj\Release\net8.0-windows\win-x64\ShutdownGuard.g.resources
+C:\Users\den66\OneDrive\Desktop\Важное\ShutdownGuard\obj\Release\net8.0-windows\win-x64\ShutdownGuard.GeneratedMSBuildEditorConfig.editorconfig
+C:\Users\den66\OneDrive\Desktop\Важное\ShutdownGuard\obj\Release\net8.0-windows\win-x64\ShutdownGuard.AssemblyInfoInputs.cache
+C:\Users\den66\OneDrive\Desktop\Важное\ShutdownGuard\obj\Release\net8.0-windows\win-x64\ShutdownGuard.AssemblyInfo.cs
+C:\Users\den66\OneDrive\Desktop\Важное\ShutdownGuard\obj\Release\net8.0-windows\win-x64\ShutdownGuard.csproj.CoreCompileInputs.cache
